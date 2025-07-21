@@ -2016,9 +2016,33 @@ import argparse
 import subprocess
 import h5py
 from torch_geometric.loader import DataListLoader
+from Bio.PDB import Select
 
+# --- PDB Cleaning Functions ---
+class ProteinOnlySelect(Select):
+    def accept_residue(self, residue):
+        # Only keep standard amino acids
+        return residue.id[0] == ' '
+
+def clean_pdb_file(pdb_in_path, pdb_out_path, verbose=False):
+    parser = PDBParser(QUIET=True)
+    io = PDBIO()
+
+    try:
+        structure = parser.get_structure('struct', pdb_in_path)
+        io.set_structure(structure)
+        io.save(pdb_out_path, ProteinOnlySelect())
+        if verbose:
+            print(f"Saved cleaned: {pdb_out_path}")
+    except Exception as e:
+        if verbose:
+            print(f"Failed to process {pdb_in_path}: {e}")
+        else:
+            raise Exception(e)
+
+
+# --- Custom main for jeavesj HPCC env on amd24-h200 ---
 def main():
-
     parser = argparse.ArgumentParser(
         description="Featurize protein-ligand poses and save them to a single HDF5 file for T-ALPHA inference."
     )
@@ -2078,20 +2102,21 @@ def main():
         
         protein_path = os.path.join(pose_dir, f'{pdb_id}_protein.pdb')
         ligand_path = os.path.join(pose_dir, f'{pdb_id}_ligand.sdf')
-        
-        # POSSIBLY USEFUL CLEANING STEP
-        
+        clean_protein_path = os.path.join(pose_dir, f'{pdb_id}_protein_clean.pdb')
+
+        # Clean protein PDB by removing all non-protein entities
+        clean_pdb_file(protein_path, clean_protein_path)
         
         # Add hydrogens to the protein
-        protein_molecule = next(pybel.readfile("pdb", protein_path))
-        add_hydrogens_and_save(protein_molecule, protein_path, "pdb")
+        protein_molecule = next(pybel.readfile("pdb", clean_protein_path))
+        add_hydrogens_and_save(protein_molecule, clean_protein_path, "pdb")
         
         # Add hydrogens to the ligand
         ligand_molecule = next(pybel.readfile("sdf", ligand_path))
         add_hydrogens_and_save(ligand_molecule, ligand_path, "sdf")
         
         # Extract ESM2 embedding
-        esm2_embedding = get_esm2_embedding(protein_path, esm_model, esm_alphabet)
+        esm2_embedding = get_esm2_embedding(clean_protein_path, esm_model, esm_alphabet)
 
         # Extract RDKit 2D descriptor vector
         rdkit_vector = get_rdkit_vector(ligand_path)
@@ -2100,7 +2125,7 @@ def main():
         transformer_vector = get_transformer_vector(ligand_path, transformer_feature_extractor)
 
         # Extract protein pocket
-        extract_pocket(protein_path, ligand_path, os.path.join(pose_dir, 'protein_pocket.pdb'), mol2_dir=pose_dir)
+        extract_pocket(clean_protein_path, ligand_path, os.path.join(pose_dir, 'protein_pocket.pdb'), mol2_dir=pose_dir)
         
         # Define graph featurizer variables
         connected_featurizer =  Graph_Featurizer()
@@ -2115,7 +2140,7 @@ def main():
             unconnected_featurizer=unconnected_featurizer,
             protein_pocket_path=os.path.join(pose_dir, 'protein_pocket.pdb'),
             ligand_mol2_path=os.path.join(pose_dir, 'ligand.mol2'),
-            protein_path=protein_path)
+            protein_path=clean_protein_path)
 
         # Define data objects needed to obtain surface-oriented point cloud
         data = {
